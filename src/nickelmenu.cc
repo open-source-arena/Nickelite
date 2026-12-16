@@ -3,6 +3,7 @@
 #include <QDateTime>
 #if NM_QT_MAJOR >= 6
 #include <QByteArrayView>
+#include "optimizer.h"
 #endif
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -40,7 +41,11 @@
 #include <QList>
 #include <QListWidget>
 #include <QMap>
-#include <QMessageBox>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QProcess>
 #include <QMouseEvent>
 #include <QPair>
 #include <QSaveFile>
@@ -51,6 +56,7 @@
 #include <QSettings>
 #include <QTabWidget>
 #include <QTabBar>
+#include <QTextBoundaryFinder>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #endif
@@ -172,6 +178,7 @@ static bool nm_koreader_available() {
 
 #if NM_QT_MAJOR >= 6
 static void nm_show_dialog(QString const &title, QString const &body);
+static bool nm_optimizer_supported();
 
 struct nm_feature {
     const char *key;
@@ -179,6 +186,7 @@ struct nm_feature {
 };
 
 static constexpr nm_feature nm_features[] = {
+    {"optimize_epub", "Optimize EPUB for Kobo"},
     {"commands", "Commands and output"},
     {"koreader", "KOReader"},
     {"kfmon", "KFMon actions"},
@@ -273,6 +281,8 @@ static const char *nm_feature_for_action(nm_action_fn_t action, const char *argu
 
 static bool nm_feature_enabled(const char *key) {
     QSettings settings(QLatin1String(NM_CONFIG_DIR "/.features.ini"), QSettings::IniFormat);
+    if (!std::strcmp(key, "optimize_epub"))
+        return settings.value(QLatin1String(key), false).toString() == QStringLiteral("true");
     return settings.value(QLatin1String(key), true).toBool();
 }
 
@@ -447,8 +457,8 @@ static bool nm_write_ui_items(QListWidget *list, const QMap<QString, QByteArray>
     return false;
 }
 
-static void nm_confirm_discard(QWidget *parent, std::function<void()> discard,
-                               std::function<void()> stay) {
+static QDialog *nm_confirmation(QWidget *parent, const QString &title, const QString &body,
+                                const QString &accept, const QString &reject) {
     auto ctor = reinterpret_cast<void (*)(QDialog *, QWidget *)>(dlsym(RTLD_DEFAULT, "_ZN18ConfirmationDialogC2EP7QWidget"));
     auto setTitle = reinterpret_cast<void (*)(QDialog *, const QString &)>(dlsym(RTLD_DEFAULT, "_ZN18ConfirmationDialog8setTitleERK7QString"));
     auto setText = reinterpret_cast<void (*)(QDialog *, const QString &)>(dlsym(RTLD_DEFAULT, "_ZN18ConfirmationDialog7setTextERK7QString"));
@@ -458,23 +468,88 @@ static void nm_confirm_discard(QWidget *parent, std::function<void()> discard,
         auto *dialog = reinterpret_cast<QDialog *>(nm_native_storage("ConfirmationDialog", 0));
         if (dialog) {
             ctor(dialog, parent);
-            setTitle(dialog, QStringLiteral("Discard changes?"));
-            setText(dialog, QStringLiteral("Your Nickelite changes have not been applied."));
-            acceptText(dialog, QStringLiteral("Discard"));
-            rejectText(dialog, QStringLiteral("Keep editing"));
-            dialog->setAttribute(Qt::WA_DeleteOnClose);
-            QObject::connect(dialog, &QDialog::accepted, parent, std::move(discard));
-            QObject::connect(dialog, &QDialog::rejected, parent, std::move(stay));
-            dialog->open();
-            return;
+            setTitle(dialog, title);
+            setText(dialog, body);
+            acceptText(dialog, accept);
+            rejectText(dialog, reject);
+            return dialog;
         }
     }
-    if (QMessageBox::question(parent, QStringLiteral("Discard changes?"),
-            QStringLiteral("Your Nickelite changes have not been applied."),
-            QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Discard)
-        discard();
-    else
-        stay();
+    return nullptr;
+}
+
+static void nm_confirm_discard(QWidget *parent, std::function<void()> discard,
+                               std::function<void()> stay) {
+    auto *dialog = nm_confirmation(parent, QStringLiteral("Discard changes?"),
+        QStringLiteral("Your changes haven’t been saved."), QStringLiteral("Discard"), QStringLiteral("Keep editing"));
+    if (!dialog) { stay(); return; }
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    QObject::connect(dialog, &QDialog::accepted, parent, std::move(discard));
+    QObject::connect(dialog, &QDialog::rejected, parent, std::move(stay));
+    dialog->open();
+}
+
+// Book actions require an explicit tap, not a default Return key press.
+class NmConfirmKeys final : public QObject {
+public:
+    explicit NmConfirmKeys(QDialog *dialog) : QObject(dialog) { qApp->installEventFilter(this); }
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease) return false;
+        const int key = static_cast<QKeyEvent *>(event)->key();
+        return key == Qt::Key_Return || key == Qt::Key_Enter;
+    }
+};
+
+static void nm_confirm_book(QWidget *parent, const QString &title, const QString &body,
+                            const QString &accept, std::function<void()> action) {
+    auto *dialog = nm_confirmation(parent, title, body, accept, QStringLiteral("Cancel"));
+    if (!dialog) { nm_show_dialog(title, QStringLiteral("Confirmation unavailable.")); return; }
+
+    new NmConfirmKeys(dialog);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    QObject *context = parent ? static_cast<QObject *>(parent) : qApp;
+    QObject::connect(dialog, &QDialog::accepted, context, std::move(action), Qt::QueuedConnection);
+    dialog->open();
+}
+
+static QDialog *nm_book_progress(const QString &title, QWidget *parent = nullptr) {
+    auto *dialog = nm_confirmation(parent, title, QStringLiteral("Keep your eReader on and unplugged."), {}, {});
+    if (!dialog) return nullptr;
+    using Button = QWidget *(*)(QDialog *);
+    for (const char *name : {"_ZNK18ConfirmationDialog12acceptButtonEv", "_ZNK18ConfirmationDialog12rejectButtonEv"}) {
+        auto get = reinterpret_cast<Button>(dlsym(RTLD_DEFAULT, name));
+        if (auto *button = get ? get(dialog) : nullptr) button->hide();
+    }
+    auto close = reinterpret_cast<void (*)(QDialog *, bool)>(dlsym(RTLD_DEFAULT, "_ZN18ConfirmationDialog15showCloseButtonEb"));
+    if (close) close(dialog, false);
+    return dialog;
+}
+
+static QString nm_unread_advice() {
+    return QStringLiteral("If the book is marked Unread while it shouldn't, restart your Kobo before opening it.");
+}
+
+static void nm_backup_result(QWidget *page, const QString &title, const QString &body) {
+    auto *dialog = nm_confirmation(page, title, body, QStringLiteral("OK"), {});
+    if (!dialog) return;
+    auto showReject = reinterpret_cast<void (*)(QDialog *, bool)>(dlsym(RTLD_DEFAULT, "_ZN18ConfirmationDialog22setRejectButtonVisibleEb"));
+    if (showReject) showReject(dialog, false);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->open();
+}
+
+static QString nm_book_name(const QString &path) {
+    // Give the native text block its own line. Allow even an unspaced name
+    // to wrap without breaking a grapheme or separating the extension.
+    const auto name = QFileInfo(path).fileName();
+    QTextBoundaryFinder clusters(QTextBoundaryFinder::Grapheme, name);
+    QString display;
+    qsizetype start = 0;
+    for (auto end = clusters.toNextBoundary(); end > 0 && end < name.size() - 6; end = clusters.toNextBoundary()) {
+        display += name.mid(start, end - start) + QChar(0x200b);
+        start = end;
+    }
+    return (display + name.mid(start)).toHtmlEscaped();
 }
 
 class NmCloseGuard final : public QObject {
@@ -486,6 +561,7 @@ public:
     }
     void allow() { allowed = true; }
     void setStay(std::function<void()> callback) { stay = std::move(callback); }
+    void stayOpen() { if (stay) stay(); }
 protected:
     bool eventFilter(QObject *, QEvent *event) override {
         if (event->type() != QEvent::Close || allowed || !dirty()) return false;
@@ -493,7 +569,7 @@ protected:
         if (confirming) return true;
         confirming = true;
         nm_confirm_discard(view, [this] { allowed = true; view->close(); },
-                           [this] { confirming = false; if (stay) stay(); });
+                           [this] { confirming = false; stayOpen(); });
         return true;
     }
 private:
@@ -546,6 +622,10 @@ protected:
         }
         auto *widget = qobject_cast<QWidget *>(object);
         if (!widget || widget == view || view->isAncestorOf(widget)) return false;
+        // isAncestorOf stops at window boundaries. Keep Settings behind
+        // its own modal dialogs and ignore repaints beneath a book import.
+        if (!dismissOnSystemView && (widget->window()->inherits("ConfirmationDialog")
+                || (view->property("nmImporting").toBool() && widget->window()->inherits("MainWindowView")))) return false;
         const QRect viewArea(view->mapToGlobal(QPoint(0, 0)), view->size());
         const QRect widgetArea(widget->mapToGlobal(QPoint(0, 0)), widget->size());
         const bool coversView = nm_system_view_covers(widgetArea, viewArea);
@@ -563,6 +643,7 @@ protected:
                 nm_queue_native_close(view);
                 return false;
             }
+
             dialogs.insert(widget);
             QObject::connect(widget, &QObject::destroyed, this, [this, widget] { resume(widget); });
             view->hide();
@@ -1277,7 +1358,7 @@ static void nm_edit_ui_item(QListWidget *list, QListWidgetItem *existing, bool d
     QObject::connect(action.widget, SIGNAL(currentIndexChanged(int)), actionChanged, SLOT(start()));
     QObject::connect(save, &QPushButton::clicked, editor, [editor, list, existing, duplicate, location, label, action, argument, guard, inputsValid, oldFields] {
         if (!inputsValid()) {
-            nm_show_dialog(QStringLiteral("Menu item"), QStringLiteral("Use a nonempty label without colons or line breaks, and a one-line argument. A KFMon launcher list does not need a label."));
+            nm_show_dialog(QStringLiteral("Menu item"), QStringLiteral("Use one line per field. Labels can’t contain colons. Only KFMon lists can omit the label."));
             return;
         }
         if (action.currentText() == QLatin1String("kfmon_generator") && duplicate) {
@@ -1304,6 +1385,108 @@ static void nm_edit_ui_item(QListWidget *list, QListWidgetItem *existing, bool d
     nm_native_keyboard(editor, {label, argument});
     auto hideKeyboard = reinterpret_cast<void (*)(QWidget *)>(dlsym(RTLD_DEFAULT, "_ZN8N3Dialog12hideKeyboardEv"));
     if (hideKeyboard) hideKeyboard(editor);
+}
+
+static QWidget *nm_backup_tab(QTabWidget *tabs, NmCloseGuard *guard) {
+    auto *page = new QWidget(tabs);
+    page->hide(); // Add it only after the helper finds a complete backup.
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto *heading = new QLabel(page);
+    heading->setObjectName(QStringLiteral("nmSectionHeading"));
+    heading->setWordWrap(true);
+    layout->addWidget(heading);
+    auto *number = new QLabel(page);
+    layout->addWidget(number, 0, Qt::AlignRight);
+    auto *list = new QListWidget(page);
+    list->setFocusPolicy(Qt::NoFocus);
+    list->setTextElideMode(Qt::ElideMiddle);
+    list->setFrameShape(QFrame::NoFrame);
+    auto *pager = new NmPagedFrame(page, number, 76);
+    pager->setList(list);
+    layout->addWidget(pager->widget(), 1);
+    auto *buttons = new QHBoxLayout;
+    auto *restore = new QPushButton(QStringLiteral("Restore"), page);
+    auto *remove = new QPushButton(QStringLiteral("Delete"), page);
+    for (auto *button : {restore, remove}) {
+        nm_native_style_button(button);
+        button->setEnabled(false);
+        buttons->addWidget(button, 1);
+    }
+    layout->addLayout(buttons);
+    QObject::connect(list, &QListWidget::currentItemChanged, page, [=](QListWidgetItem *item) {
+        restore->setEnabled(item && nm_feature_enabled("book_scan"));
+        remove->setEnabled(item);
+    });
+    auto *reader = new QProcess(page);
+    auto refresh = [=] {
+        list->setCurrentRow(-1);
+        list->clear();
+        heading->setText(QStringLiteral("Loading backups…"));
+        if (reader->state() == QProcess::NotRunning)
+            reader->start(QString::fromLatin1(optimizer::program), {QStringLiteral("--list")});
+    };
+    QObject::connect(reader, &QProcess::errorOccurred, page, [=] {
+        heading->setText(QStringLiteral("Couldn’t load backups."));
+    });
+    QObject::connect(reader, &QProcess::finished, page, [=](int code, QProcess::ExitStatus status) {
+        const auto data = QJsonDocument::fromJson(reader->readAllStandardOutput());
+        if (code || status != QProcess::NormalExit || !data.isArray()) {
+            heading->setText(QStringLiteral("Couldn’t load backups."));
+            return;
+        }
+        const auto entries = data.array();
+        if (entries.isEmpty()) {
+            if (tabs->currentWidget() == page) tabs->setCurrentIndex(0);
+            tabs->removeTab(tabs->indexOf(page));
+            return;
+        }
+        for (const auto &entry : entries) {
+            const auto obj = entry.toObject();
+            const auto stamp = QDateTime::fromSecsSinceEpoch(obj.value("Time").toInteger()).toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+            const auto name = obj.value("Name").toString();
+            auto *item = new QListWidgetItem(QFileInfo(name).fileName());
+            item->setData(Qt::UserRole, QStringList{obj.value("Key").toString(), name, stamp});
+            list->addItem(item);
+        }
+        pager->refresh();
+        heading->setText(nm_feature_enabled("book_scan")
+            ? QStringLiteral("Select an original EPUB to restore or delete.")
+            : QStringLiteral("Enable Book rescan in Permissions to restore a book."));
+        if (tabs->indexOf(page) < 0) tabs->addTab(page, QStringLiteral("Original EPUBs"));
+    });
+    auto confirm = [=](bool deleting) {
+        if (!list->currentItem()) return;
+        const auto fields = list->currentItem()->data(Qt::UserRole).toStringList();
+        const auto title = deleting ? QStringLiteral("Delete original?") : QStringLiteral("Restore EPUB?");
+        const auto body = nm_book_name(fields.value(1)) + QStringLiteral("<br/>") + fields.value(2) + QStringLiteral("<br/><br/>")
+            + (deleting ? QStringLiteral("Permanently delete the saved EPUB and its notes? My Books won’t change.")
+                        : QStringLiteral("Replace the optimized book with this original? Newer progress, bookmarks, notes and highlights will be lost."));
+        nm_confirm_book(page, title, body, deleting ? QStringLiteral("Delete") : QStringLiteral("Restore"), [=] {
+            if (!nm_optimizer_supported() || (!deleting && !nm_feature_enabled("book_scan"))) return;
+            QPointer<QWidget> alive(page);
+            page->window()->setProperty("nmImporting", true);
+            const int result = optimizer::run({deleting ? QStringLiteral("--delete") : QStringLiteral("--restore"), fields.value(0)},
+                nm_book_progress(deleting ? QStringLiteral("Deleting backup…") : QStringLiteral("Restoring EPUB…"), page));
+            if (!alive) return;
+            page->window()->setProperty("nmImporting", false);
+            // Nickel's rescan can reselect the underlying tab even on rollback.
+            if (!deleting) guard->stayOpen();
+            refresh();
+            if (deleting && result == 0) return;
+            if (deleting) nm_backup_result(tabs, QStringLiteral("Couldn’t delete original"), QStringLiteral("Check the backup folder before trying again."));
+            else if (!result) nm_backup_result(tabs, QStringLiteral("EPUB restored"),
+                QStringLiteral("The original EPUB is back in My Books.<br/><br/>") + nm_unread_advice());
+            else nm_backup_result(tabs, QStringLiteral("Couldn’t restore EPUB"), result == 4
+                ? QStringLiteral("A different file has this name. Nothing was replaced.")
+                : result == 2 ? QStringLiteral("Check My Books and the backup folder before retrying.")
+                : QStringLiteral("Original saved. Check free space and collections."));
+        });
+    };
+    QObject::connect(restore, &QPushButton::clicked, page, [=] { confirm(false); });
+    QObject::connect(remove, &QPushButton::clicked, page, [=] { confirm(true); });
+    refresh();
+    return page;
 }
 
 static void nm_show_feature_settings() {
@@ -1358,7 +1541,8 @@ static void nm_show_feature_settings() {
         font.setPixelSize(26);
         switchRow.row->setFont(font);
         rows->addWidget(switchRow.row);
-        if ((!std::strcmp(feature.key, "kfmon") && !nm_kfmon_available())
+        if ((!std::strcmp(feature.key, "optimize_epub") && !nm_optimizer_supported())
+            || (!std::strcmp(feature.key, "kfmon") && !nm_kfmon_available())
             || (!std::strcmp(feature.key, "koreader") && !nm_koreader_available())) switchRow.row->hide();
         else permissionRows << switchRow.row;
         boxes.append(box);
@@ -1574,6 +1758,7 @@ static void nm_show_feature_settings() {
         return false;
     };
     auto *guard = new NmCloseGuard(view, isDirty);
+    auto *backups = nm_optimizer_supported() ? nm_backup_tab(tabs, guard) : nullptr;
     auto *save = new QPushButton(QStringLiteral("Apply changes"), content);
     auto *cancel = new QPushButton(QStringLiteral("Cancel"), content);
     nm_native_style_button(save);
@@ -1591,13 +1776,16 @@ static void nm_show_feature_settings() {
     version->setContentsMargins(0, 20, 0, 0);
     version->setStyleSheet(QStringLiteral("color: #777; font-size: 18px;"));
     layout->addWidget(version);
-    auto refreshDirty = [isDirty, save, cancel, saveRow] {
+    auto refreshDirty = [isDirty, save, cancel, saveRow, tabs, backups] {
         const bool dirty = isDirty();
+        const bool managing = backups && tabs->currentWidget() == backups;
+        save->setVisible(!managing);
         save->setEnabled(dirty);
-        cancel->setVisible(dirty);
+        cancel->setVisible(dirty && !managing);
         saveRow->setColumnStretch(2, dirty ? 1 : 0);
     };
     *refreshAfterRegroup = refreshDirty;
+    QObject::connect(tabs, &QTabWidget::currentChanged, view, refreshDirty);
     for (QCheckBox *box : boxes)
         QObject::connect(box, &QCheckBox::toggled, view, refreshDirty);
     QObject::connect(menuItems->model(), &QAbstractItemModel::rowsInserted, view, refreshDirty);
@@ -1769,16 +1957,20 @@ static bool (*Device_supportsDropbox)(const void *) = nullptr;
 static bool (*Device_supportsGoogleDrive)(const void *) = nullptr;
 static bool (*Device_isSpaKoboBW)(const void *) = nullptr;
 static bool nm_exact_n365_firmware = false;
+static bool nm_optimizer_firmware = false;
+static void (*setupBookListMenu)(void *, void *, const void *, QMenu *, const QString &, const QString &, bool, const void *);
 
 struct nm_cloud_firmware_signature {
     qint64 dropboxOffset;
     qint64 googleDriveOffset;
     const char *sha256;
+    bool optimizer = false;
 };
 
 static constexpr nm_cloud_firmware_signature nm_cloud_firmware_signatures[] = {
     {0x00f5b9b4, 0x00f5b9e4, "b22059eb126d355312f69abb9d1cafc72f0cf54ed4ffe5607eadda2d65670df7"}, // 6.0.274403
-    {0x00f5e58c, 0x00f5e5bc, "82c877261652bec2a7d601b1ac3007f48bd6f3b39dd1950b19d0869cb29a7a44"}, // 6.0.279225
+    {0x00f5e58c, 0x00f5e5bc, "82c877261652bec2a7d601b1ac3007f48bd6f3b39dd1950b19d0869cb29a7a44", true}, // 6.0.279225
+    {0x00fafbf4, 0x00fafc24, "9fce308e25546fe95b4fa4ac3bd69f8dfd30db048e088f89a3dff174efed5fa3", true}, // 6.1.286258
 };
 
 static bool nm_hash_target_libnickel(QFile &library, const nm_cloud_firmware_signature &signature) {
@@ -1819,9 +2011,20 @@ static bool nm_hash_target_libnickel(QFile &library, const nm_cloud_firmware_sig
     return hash.result().toHex() == signature.sha256;
 }
 
-static bool nm_hash_exact_target_libnickel(QFile &library) {
+static bool nm_hash_exact_target_libnickel(QFile &library, bool *optimizer = nullptr) {
+    if (optimizer) *optimizer = false;
     for (const auto &signature : nm_cloud_firmware_signatures)
-        if (nm_hash_target_libnickel(library, signature)) return true;
+        if (nm_hash_target_libnickel(library, signature)) {
+            if (optimizer) *optimizer = signature.optimizer;
+            return true;
+        }
+    // 5.18.270971 supports conversion, never the N365 cloud override.
+    // Match only the unmodified library; there are no cloud patch sites here.
+    if (optimizer && library.size() == 46126324 && library.seek(0)) {
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        *optimizer = hash.addData(&library) && hash.result().toHex() ==
+            "d3f39148d52779e3fad3bd4e642aa707c80324739a4ac1bfd0feae6e56f41f37";
+    }
     return false;
 }
 
@@ -1830,7 +2033,50 @@ static bool nm_is_exact_target_firmware() {
     Dl_info info{};
     if (!address || !dladdr(address, &info) || !info.dli_fname) return false;
     QFile library(QString::fromLocal8Bit(info.dli_fname));
-    return library.open(QIODevice::ReadOnly) && nm_hash_exact_target_libnickel(library);
+    return library.open(QIODevice::ReadOnly) && nm_hash_exact_target_libnickel(library, &nm_optimizer_firmware);
+}
+
+static bool nm_optimizer_supported() {
+    return nm_optimizer_firmware && setupBookListMenu && AbstractNickelMenuController_createMenuTextItem
+        && AbstractNickelMenuController_createAction && ConfirmationDialogFactory_showOKDialog && optimizer::available();
+}
+
+static bool nm_optimizer_enabled() {
+    return nm_optimizer_supported() && nm_feature_enabled("optimize_epub") && nm_feature_enabled("book_scan");
+}
+
+static void nm_optimize_book(const QString &path) {
+    if (!nm_optimizer_enabled()) return;
+    nm_confirm_book(nullptr, QStringLiteral("Optimize for Kobo?"),
+        nm_book_name(path) + QStringLiteral("<br/><br/>Optimize this book and back up the original?<br/><br/>"
+            "Your page, bookmarks, notes and highlights won’t transfer. Progress, history and stats may reset."),
+        QStringLiteral("Optimize"), [path] {
+        if (!nm_optimizer_enabled()) return;
+        const int result = optimizer::run({path}, nm_book_progress(QStringLiteral("Optimizing book…")));
+        if (!result) nm_show_dialog(QStringLiteral("Book optimized"),
+            QStringLiteral("Optimization complete. You can restore the original EPUB from Nickelite Settings → Original EPUBs.<br/><br/>") + nm_unread_advice());
+        else if (result == optimizer::refreshFailed) nm_show_dialog(QStringLiteral("My Books hasn’t refreshed"),
+            QStringLiteral("Your changes are saved. Restart your Kobo before opening the book."));
+        else nm_show_dialog(QStringLiteral("Couldn’t optimize book"), result == 1
+            ? QStringLiteral("Original kept. Check free space and try again after syncing.")
+            : result == 3 || result == 4 ? QStringLiteral("This EPUB is protected, unsupported or already optimized.")
+            : QStringLiteral("Keep both copies. Check My Books and the backup folder before retrying."));
+    });
+}
+
+extern "C" __attribute__((visibility("default"))) void _nm_book_menu(void *self, void *controller,
+        const void *volume, QMenu *menu, const QString &shelf, const QString &context, bool flag, const void *tab) {
+    setupBookListMenu(self, controller, volume, menu, shelf, context, flag, tab);
+    if (!menu || !controller || !nm_optimizer_enabled()) return;
+    const auto path = optimizer::eligiblePath(volume);
+    if (path.isEmpty()) return;
+    auto *item = AbstractNickelMenuController_createMenuTextItem(controller, menu, QStringLiteral("Optimize for Kobo"), false, false, {});
+    if (!item) return;
+    auto *action = AbstractNickelMenuController_createAction(controller, menu, item, true, true, false);
+    if (!action) { item->deleteLater(); return; }
+    QObject::connect(action, &QAction::triggered, qApp, [path] {
+        QTimer::singleShot(0, qApp, [path] { nm_optimize_book(path); });
+    });
 }
 
 extern "C" __attribute__((visibility("default"))) bool _nm_device_supports_dropbox(const void *device) {
@@ -1858,6 +2104,7 @@ static struct nh_info NickelMenu = (struct nh_info){
 
 static struct nh_hook NickelMenuHook[] = {
 #if NM_QT_MAJOR >= 6
+    {.sym = "_ZN16ActionProxyMixin17setupBookListMenuEP28AbstractNickelMenuControllerRK6VolumeP15NickelTouchMenuRK7QStringS9_bRK3Tab", .sym_new = "_nm_book_menu", .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(setupBookListMenu), .desc = "Selected book menu", .optional = true},
     {.sym = "_ZNK6Device15supportsDropboxEv", .sym_new = "_nm_device_supports_dropbox", .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(Device_supportsDropbox), .desc = "N365 Qt6 cloud capability compatibility", .optional = true},
     {.sym = "_ZNK6Device19supportsGoogleDriveEv", .sym_new = "_nm_device_supports_google_drive", .lib = "libnickel.so.1.0.0", .out = nh_symoutptr(Device_supportsGoogleDrive), .desc = "N365 Qt6 cloud capability compatibility", .optional = true},
 #endif
@@ -1925,6 +2172,9 @@ NickelHook(
     .info  = &NickelMenu,
     .hook  = NickelMenuHook,
     .dlsym = NickelMenuDlsym,
+#if NM_QT_MAJOR >= 6
+    .uninstall = []() { return !QFileInfo::exists(optimizer::program) || QFile::remove(optimizer::program); },
+#endif
 )
 
 // AbstractNickelMenuController_createAction_before wraps

@@ -7,12 +7,12 @@ if [ "${1:-}" = "--kfmon" ]; then
 fi
 
 repo=open-source-arena/Nickelite
-version=1.5.0
+version=1.6.0
 mount=${1:?Usage: install.sh /path/to/KOBOeReader [versioned-package.zip]}
 [ -f "$mount/.kobo/version" ] || { echo 'Kobo storage is not mounted at that path.' >&2; exit 1; }
 firmware=$(cut -d, -f3 "$mount/.kobo/version" | tr -d '\r\n')
 case "$firmware" in
-  5.18.270971|6.0.279225) ;;
+  5.18.270971|6.0.279225|6.1.286258) ;;
   *) echo "No tested package for firmware $firmware" >&2; exit 1 ;;
 esac
 for pending in "$mount/.kobo/Kobo.tgz" "$mount/.kobo/KoboRoot.tgz" "$mount/.kobo/update.tar" "$mount/.kobo/update.tar.tmp"; do

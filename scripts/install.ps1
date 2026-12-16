@@ -10,12 +10,12 @@ if ($KFMon) {
     else { & $installer -KoboDrive $KoboDrive }
     return
 }
-$version = '1.5.0'
+$version = '1.6.0'
 $root = (Resolve-Path $KoboDrive).Path
 $versionFile = Join-Path $root '.kobo/version'
 if (-not (Test-Path $versionFile)) { throw 'Kobo storage is not mounted at that path.' }
 $firmware = ((Get-Content $versionFile -Raw).Split(','))[2].Trim()
-if ($firmware -notin @('5.18.270971', '6.0.279225')) { throw "No tested package for firmware $firmware" }
+if ($firmware -notin @('5.18.270971', '6.0.279225', '6.1.286258')) { throw "No tested package for firmware $firmware" }
 foreach ($name in @('Kobo.tgz', 'KoboRoot.tgz', 'update.tar', 'update.tar.tmp')) {
     if (Test-Path (Join-Path $root ".kobo/$name")) { throw "Another updater is staged at .kobo/$name. Let it finish before installing Nickelite." }
 }

@@ -26,6 +26,12 @@ case "$firmware" in
         rootfs_hash=0b77560f6d8c4eda0a446e087281a9ec05d8b9374f0654f0864682ef17650865
         libnickel_hash=82c877261652bec2a7d601b1ac3007f48bd6f3b39dd1950b19d0869cb29a7a44
         ;;
+    6.1.286258)
+        firmware_url=https://ereaderfiles.kobo.com/firmwares/kobo12/Dec2026/qt6-update-6.1.286258.zip
+        firmware_hash=50d0c4f9e20a131ef52a5f3fa21e5c22920caec89ec346eacc5226da68556fd4
+        rootfs_hash=8b232ac745afad96aec84cb154f3eceba0c11a4c92c0cb61be8e0c83331bfaf8
+        libnickel_hash=9fce308e25546fe95b4fa4ac3bd69f8dfd30db048e088f89a3dff174efed5fa3
+        ;;
     *) echo "unsupported firmware: $firmware" >&2; exit 1 ;;
 esac
 image="nickelmenung-simulator-$firmware:latest"
@@ -35,9 +41,13 @@ for command in curl unzip tar zstd debugfs sha256sum docker; do
 done
 test -x "$qemu" || { echo "missing static ARM interpreter: $qemu" >&2; exit 1; }
 test -f "$plugin" || { echo "missing plugin archive: $plugin" >&2; exit 1; }
-test "$(tar -tzf "$plugin")" = imageformats/libnm.so || {
-    echo 'plugin archive must contain only imageformats/libnm.so' >&2; exit 1;
-}
+members=$(tar -tzf "$plugin")
+case "$members" in
+    imageformats/libnm.so) ;;
+    "imageformats/libnm.so
+nickelite-optimize") test "$firmware" != 6.0.274403 ;;
+    *) echo 'unexpected plugin archive members for this firmware' >&2; exit 1 ;;
+esac
 test -f "$repo/docs/emulator/libqvnc-repaint.so" || {
     echo 'build docs/emulator/libqvnc-repaint.so first; see README.md' >&2; exit 1;
 }

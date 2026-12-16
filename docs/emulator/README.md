@@ -1,5 +1,13 @@
 # Local Nickel userspace simulator
 
+Forward all helper arguments in the guest launcher. Conversion takes a single EPUB path, but the Original EPUBs tab uses `--list`, `--restore KEY` and `--delete KEY`.
+
+For the [optional converter](../epub-optimization.md), set `NM_FIRMWARE_VERSION` to `5.18.270971`, `6.0.279225` or `6.1.286258` when running `build-image.sh`. Use the `Kobo.tgz` **inside** the matching 1.6.0 ZIP. The root build archive is plugin-only. A user-mode QEMU host needs ARM child-process execution as well as a working Nickel launcher; the offline test used a guest-only launcher that invoked the static QEMU interpreter on the ARM helper. That launcher is not shipped to readers.
+
+Run `test/qt_compat` with `NM_TEST_OPTIMIZER=1` inside each guest to require a loaded Nickel library, the pinned conversion firmware and the executable helper. On 5.18.270971 also set `NM_TEST_UNSUPPORTED_FIRMWARE=1`: it must not receive the 6.x cloud override. The historical 6.0.274403 guest is not a 1.6.0 package target.
+
+For the 5.18 conversion test, use the `mc13892_bat` battery alias from `run-real-network.sh`. Remove `--single-process` from `QTWEBENGINE_CHROMIUM_FLAGS` and route `QTWEBENGINEPROCESS_PATH` through the ARM interpreter to `/usr/libexec/QtWebEngineProcess` if the host cannot execute ARM children directly. The single-process guest crashed during EPUB prerendering after a scan, before conversion. The working guest used a separate WebEngine process. Allow for host disk writeback when timing VNC reads; a disconnected display is not a successful import.
+
 The original local test ran genuine Kobo **6.0.274403** Nickel under QEMU ARM
 user-mode emulation with the project now called Nickelite installed. It exercised the native UI,
 plugin loading and selected actions. This is a userspace approximation, not a

@@ -129,6 +129,8 @@ int main(int argc, char **argv) {
     assert(!std::strcmp(nm_feature_for_action(NM_ACTION(nickel_setting), "enable:screenshots"), "screenshots"));
     assert(!std::strcmp(nm_feature_for_action(NM_ACTION(nickel_misc), "force_usb_connection"), "usb"));
     assert(!std::strcmp(nm_feature_for_action(NM_ACTION(nickel_misc), "rescan_books"), "book_scan"));
+    assert(!nm_feature_enabled("optimize_epub"));
+    assert(nm_feature_enabled("book_scan"));
 #if NM_QT_MAJOR >= 6
     char tabActionArg[] = "quiet:exec /mnt/onboard/.adds/koreader/koreader.sh";
     nm_menu_action_t tabAction = {tabActionArg, true, false, NM_ACTION(cmd_spawn), nullptr};
@@ -314,9 +316,15 @@ int main(int argc, char **argv) {
     free(result);
 
 #if NM_QT_MAJOR >= 6
-    if (dlopen("libnickel.so.1.0.0", RTLD_LAZY | RTLD_GLOBAL)) {
+    auto *nickel = dlopen("libnickel.so.1.0.0", RTLD_LAZY | RTLD_GLOBAL);
+    if (qEnvironmentVariableIsSet("NM_TEST_OPTIMIZER")) assert(nickel);
+    if (nickel) {
         const bool supported = !qEnvironmentVariableIsSet("NM_TEST_UNSUPPORTED_FIRMWARE");
         assert(nm_is_exact_target_firmware() == supported);
+        if (qEnvironmentVariableIsSet("NM_TEST_OPTIMIZER")) {
+            assert(nm_optimizer_firmware == (qgetenv("NM_TEST_OPTIMIZER") == "1"));
+            if (nm_optimizer_firmware) assert(optimizer::available());
+        }
         if (!supported) return 0;
         void *deviceAddress = dlsym(RTLD_DEFAULT, "_ZN6Device16getCurrentDeviceEv");
         Dl_info info{};
@@ -338,13 +346,18 @@ int main(int argc, char **argv) {
         }
         assert(patchedFirmware.seek(signature->dropboxOffset));
         assert(patchedFirmware.write(enabled) == enabled.size());
+        bool optimizerAllowed = true;
+        assert(patchedFirmware.flush() && !nm_hash_exact_target_libnickel(patchedFirmware, &optimizerAllowed));
+        assert(!optimizerAllowed);
         assert(patchedFirmware.seek(signature->googleDriveOffset));
         assert(patchedFirmware.write(enabled) == enabled.size());
-        assert(patchedFirmware.flush() && nm_hash_exact_target_libnickel(patchedFirmware));
+        assert(patchedFirmware.flush() && nm_hash_exact_target_libnickel(patchedFirmware, &optimizerAllowed));
+        assert(optimizerAllowed == nm_optimizer_firmware);
         assert(patchedFirmware.seek(0));
         const char changed = static_cast<char>(patchedFirmware.read(1).at(0) ^ 1);
         assert(patchedFirmware.seek(0) && patchedFirmware.write(&changed, 1) == 1);
-        assert(patchedFirmware.flush() && !nm_hash_exact_target_libnickel(patchedFirmware));
+        assert(patchedFirmware.flush() && !nm_hash_exact_target_libnickel(patchedFirmware, &optimizerAllowed));
+        assert(!optimizerAllowed);
     }
 #endif
 }

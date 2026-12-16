@@ -1,4 +1,6 @@
-# Upstream NickelMenu v0.6.0 compared with Nickelite 1.5.0 on Kobo 5+
+# Upstream NickelMenu v0.6.0 compared with Nickelite 1.6.0 on Kobo 5+
+
+New in 1.6.0: [opt-in EPUB conversion](epub-optimization.md) replaces one book at a time on 5.18.270971, 6.0.279225 and 6.1.286258. **Original EPUBs** lets you restore the original in place or delete its backup. ARM guest tests cover collection preservation, restoration and rollback, not signed-in sync, a physical upgrade or exact reading position. Earlier device results below still refer to the versions tested.
 
 This inventory uses the upstream [v0.6.0 documentation](https://github.com/pgaskin/NickelMenu/tree/v0.6.0), its tagged `Makefile` and source, plus this branch's action registry and the [physical compatibility report](firmware-6.0.279225.md). “Implemented” means the action exists and checks its runtime dependencies; it does not mean every subaction was tested on the N365. The physical results below apply to Clara BW (N365) on 6.0.279225.
 

@@ -1,4 +1,4 @@
-# Nickelite 1.5.0
+# Nickelite 1.6.0
 
 Nickelite adds a configurable menu and a native Settings view to Kobo's Nickel reader software. It runs on the **Qt 6 based Kobo firmware 5+**. Firmware 4.x is outside this project's support scope.
 
@@ -29,14 +29,37 @@ Kobo Clara BW (N365) does not normally show Dropbox or Google Drive in its More 
 
 | Firmware | Package | Evidence |
 | --- | --- | --- |
-| 5.18.270971 | `Nickelite-1.5.0-firmware-5.18.270971.zip` | Qt 6 cross-build, ARM compatibility, and OTA stage1 install/uninstall extraction checks passed in QEMU; the unsupported-firmware guard passed. The Settings UI and KFMon daemon framebuffer path could not be checked in QEMU. |
-| 6.0.279225 | `Nickelite-1.5.0-firmware-6.0.279225.zip` | Qt 6 cross-build and ARM compatibility checks passed in QEMU. On a physical Clara BW (N365), Nickelite 1.4.0 passed Home/Settings, KFMon picker Back and My Books navigation, Save device status IPC, Permissions, Action choices, and Shortcuts add/remove checks. The 1.4.1 picker fix passed physical sleep/wake verification. KFMon firmware 6 uninstall and rollback have not been physically tested. The 1.5.0 tab override's short tap/hold was tested physically with a harmless toast action; a direct KOReader action also launched v2026.07.1 and `Exit > Reboot device` returned to responsive Nickel. `Exit > Exit` froze on the boot animation during an earlier test and required a non-erasing power cycle; use the reboot option on this device. The tab can remain visually selected after using the override. These results do not establish behavior on other firmware versions or Kobo models. |
+| 5.18.270971 | `Nickelite-1.6.0-firmware-5.18.270971.zip` | Earlier builds: Qt 6 cross-build, ARM compatibility, and OTA stage1 install/uninstall extraction checks passed in QEMU; the unsupported-firmware guard passed. The Settings UI and KFMon daemon framebuffer path could not be checked in QEMU. |
+| 6.0.279225 | `Nickelite-1.6.0-firmware-6.0.279225.zip` | Earlier builds: Qt 6 cross-build and ARM compatibility checks passed in QEMU. On a physical Clara BW (N365), Nickelite 1.4.0 passed Home/Settings, KFMon picker Back and My Books navigation, Save device status IPC, Permissions, Action choices, and Shortcuts add/remove checks. The 1.4.1 picker fix passed physical sleep/wake verification. KFMon firmware 6 uninstall and rollback have not been physically tested. The 1.5.0 tab override's short tap/hold was tested physically with a harmless toast action; a direct KOReader action also launched v2026.07.1 and `Exit > Reboot device` returned to responsive Nickel. `Exit > Exit` froze on the boot animation during an earlier test and required a non-erasing power cycle; use the reboot option on this device. The tab can remain visually selected after using the override. These results do not establish behavior on other firmware versions or Kobo models. |
+| 6.1.286258 | `Nickelite-1.6.0-firmware-6.1.286258.zip` | ARM compatibility checks and opt-in conversion in genuine Nickel under QEMU. A tester reported success with 1.6.0 on a physical Clara BW (N365). |
 
-These are the **pinned firmware builds** for the 1.5.0 downloads. Other firmware 5.x/6.x builds and Kobo models need separate compatibility checks. The only physical model tested so far is **Kobo Clara BW**. The simulator runs genuine Nickel in QEMU userspace; it does not emulate Kobo hardware. See the [compatibility matrix](docs/feature-matrix.md), [6.0 results](docs/firmware-6.0.279225.md), and [simulator guide](docs/emulator/real-cloud.md).
+These are the **pinned firmware builds** for 1.6.0. Other firmware 5.x/6.x builds and Kobo models need separate compatibility checks. The only physical model tested so far is **Kobo Clara BW**. The simulator runs genuine Nickel in QEMU userspace; it does not emulate Kobo hardware. See the [compatibility matrix](docs/feature-matrix.md), [6.0 results](docs/firmware-6.0.279225.md), and [simulator guide](docs/emulator/real-cloud.md).
+
+## Optimize an EPUB for Kobo (experimental)
+
+Included in all three 1.6.0 packages: **5.18.270971**, **6.0.279225** and **6.1.286258**. Tests in QEMU verified conversion, collection preservation and restoration on each version.
+
+Off by default. In **Nickelite Settings → Permissions**, enable **Optimize EPUB for Kobo** and leave **Book rescan** on. Save, then long-press an eligible local EPUB in **My Books** and choose **Optimize for Kobo**. Tap **Optimize** to continue or **Cancel** to leave the book alone. Keep the reader awake and unplugged until the operation finishes.
+
+Nickelite replaces the local EPUB with one **Kobo EPUB** in My Books and the same collections. It keeps the original and its reading data for restoration. For Google Drive and Dropbox downloads, this moves the downloaded file on the reader, not the remote file. Signed-in sync is untested and may bring another copy back.
+
+**Exact position, bookmarks, highlights and notes do not transfer.** Progress, history and statistics may change or reset. If your Kobo incorrectly marks the book as **Unread** after optimization or restoration, restart it before opening the book. Back up the reader first; see [limitations, recovery and test results](docs/epub-optimization.md).
+
+**Nickelite Settings → Original EPUBs** appears only while saved originals are available. Select a filename and check the date in the confirmation. **Restore** puts the original back in its old location and collections, then removes the optimized book and the saved backup. You lose any newer progress and annotations on the optimized book. **Delete** removes only the saved original and its reading data; the optimized book stays in My Books.
+
+These screenshots show Nickelite 1.6.0 in Nickel 6.1.286258 under QEMU. Select an image to enlarge it.
+
+| 1. Long-press the EPUB | 2. Review the warning |
+| --- | --- |
+| [![My Books menu with Optimize for Kobo at the bottom](docs/screenshots/qemu-fw6-optimization-menu-1.6.0.png)](docs/screenshots/qemu-fw6-optimization-menu-1.6.0.png) | [![Kobo confirmation with Cancel and Optimize buttons](docs/screenshots/qemu-fw6-optimization-warning-1.6.0.png)](docs/screenshots/qemu-fw6-optimization-warning-1.6.0.png) |
+| **3. Find the saved original** | **4. Check the collection after restart** |
+| [![Book optimized dialog explains where to restore the original EPUB and when to restart](docs/screenshots/qemu-fw6-optimization-complete-1.6.0.png)](docs/screenshots/qemu-fw6-optimization-complete-1.6.0.png) | [![Field Guides still contains both books, with the converted Kobo EPUB showing 37% read](docs/screenshots/qemu-fw6-optimization-collection-1.6.0.png)](docs/screenshots/qemu-fw6-optimization-collection-1.6.0.png) |
+| **5. Select the original EPUB** | **6. Confirm a restore** |
+| [![Original EPUBs tab showing Restore and Delete](docs/screenshots/qemu-fw6-optimization-backups-1.6.0.png)](docs/screenshots/qemu-fw6-optimization-backups-1.6.0.png) | [![Restore warns about losing newer progress and annotations](docs/screenshots/qemu-fw6-optimization-restore-1.6.0.png)](docs/screenshots/qemu-fw6-optimization-restore-1.6.0.png) |
 
 ## Download and install
 
-Download the matching versioned ZIP and `SHA256SUMS` from the [public v1.5.0 release](https://github.com/open-source-arena/Nickelite/releases/tag/v1.5.0). Each ZIP contains `.kobo/Kobo.tgz`'s payload as `Kobo.tgz`, an internal checksum manifest, and, for 6.0.279225, an optional cloud shortcut config.
+Download the ZIP for your exact firmware and `SHA256SUMS` from the [Nickelite 1.6.0 release](https://github.com/open-source-arena/Nickelite/releases/tag/v1.6.0). Each firmware ZIP contains `Kobo.tgz`, an internal checksum manifest, the converter's license notices and, for 6.0.279225 and 6.1.286258, an optional cloud shortcut config.
 
 **Automated install:** connect the Kobo by USB, tap **Connect**, and find its mounted storage path. Install [GitHub CLI](https://cli.github.com/) to download the release automatically; sign-in is not required for this public repository. Run one of these commands from a clone of this repository:
 
@@ -50,14 +73,14 @@ The release offers `install.sh`, `install.ps1`, `install-kfmon.sh`, and `install
 .\scripts\install.ps1 -KoboDrive E:\
 ```
 
-The default scripts read `.kobo/version`, select the matching package, verify SHA-256 checksums, and stage `Kobo.tgz`. On 6.0.279225, they add cloud shortcuts only when there is no existing cloud shortcut, to avoid duplicates. To use a ZIP already downloaded from the release, pass its path as the second shell argument or `-Package` in PowerShell. Default install does not install KFMon.
+The default scripts read `.kobo/version`, select the matching package, verify SHA-256 checksums, and stage `Kobo.tgz`. On 6.0.279225 and 6.1.286258, they add cloud shortcuts only when there is no existing cloud shortcut, to avoid duplicates. To use a ZIP already downloaded from the release, pass its path as the second shell argument or `-Package` in PowerShell. Default install does not install KFMon.
 
 **Manual install:**
 
 1. Download the ZIP matching the exact firmware version shown under **Settings → Device information**. Extract it on your computer.
 2. Verify `Kobo.tgz` against the ZIP's `SHA256SUMS` (`sha256sum -c SHA256SUMS` on Linux, `shasum -a 256 -c SHA256SUMS` on macOS, or `Get-FileHash Kobo.tgz -Algorithm SHA256` on Windows).
 3. Connect the Kobo by USB and choose its ordinary **Connect** prompt. Back up its `.adds/nm` directory if it exists. If `.adds/nm/uninstall` exists, remove that marker.
-4. Copy `Kobo.tgz` to the mounted Kobo's `.kobo/Kobo.tgz`. For 6.0.279225, the ZIP also includes `cloud-shortcuts.conf`; copy it to `.adds/nm/cloud-shortcuts.conf` only if no Dropbox or Google Drive shortcuts already exist. You can also add those shortcuts in Nickelite Settings later.
+4. Copy `Kobo.tgz` to the mounted Kobo's `.kobo/Kobo.tgz`. For 6.0.279225 and 6.1.286258, the ZIP also includes `cloud-shortcuts.conf`; copy it to `.adds/nm/cloud-shortcuts.conf` only if no Dropbox or Google Drive shortcuts already exist. You can also add those shortcuts in Nickelite Settings later.
 5. Safely eject the Kobo storage and unplug it. Wait for the update to finish, then open the **Nickelite** tab. **Nickelite Settings** is the last menu item.
 
 The installer preserves existing `.adds/nm` files. Cloud services also require a working Wi-Fi connection and account linking in Kobo's own screens. They are enabled only when Nickelite recognizes the tested N365 firmware library. Do not copy a package to an unlisted firmware version. To uninstall Nickelite, create `.adds/nm/uninstall` and reboot; see [configuration help](res/doc).
@@ -72,7 +95,7 @@ On the pinned firmware builds, after a successful KFMon stage1 receipt the updat
 
 ## Settings and configuration
 
-The **Shortcuts** tab controls ready-made menu entries. **Menu items** edits entries across target menus and groups them by target. **Permissions** controls whether actions are available. The editor writes new items to `.adds/nm/zz-nm-settings.conf`, while existing entries remain in their source files. It validates hand edits and asks before discarding unsaved changes. The interface uses page turns for long lists to suit e-ink latency.
+The **Shortcuts** tab controls ready-made menu entries. **Menu items** edits entries across target menus and groups them by target. **Permissions** controls whether actions are available. **Original EPUBs** appears when there are saved originals to restore or delete. The editor writes new items to `.adds/nm/zz-nm-settings.conf`, while existing entries remain in their source files. It validates hand edits and asks before discarding unsaved changes. The interface uses page turns for long lists to suit e-ink latency.
 
 To add KOReader, [install KOReader for Kobo](https://github.com/koreader/koreader/wiki/Installation-on-Kobo-devices) under `.adds/koreader`. When its executable launcher is present, Nickelite shows **KOReader** in Shortcuts and Permissions; enabling the shortcut adds the standard `/mnt/onboard/.adds/koreader/koreader.sh` launcher. The Menu items editor also offers a **Launch KOReader** preset. Both the KOReader and Commands permissions must be enabled for that launcher to run. Nickelite does not bundle KOReader. On the tested Clara BW (N365) running firmware 6.0.279225 with KOReader v2026.07.1, launch remained responsive, but **Exit → Exit** froze on the boot animation; choose **Exit → Reboot device** to return to Nickel on this device. Other firmware versions and Kobo models have not been checked. If your KOReader installer already added the same menu entry, the switch reflects that entry; avoid adding a second one.
 
@@ -119,13 +142,13 @@ label=KOReader
 
 See the [bottom tab action guide](docs/tab-override.md) for supported actions, recovery, and screenshots.
 
-For hand editing, add a separate text file under `.adds/nm`; do not edit `.adds/nm/doc`. See [the config reference](res/doc). The Settings view is available on both tested firmware versions. The USB connection action is available for custom items but is deliberately absent from ready-made shortcuts because it changes the device's storage connection state.
+For hand editing, add a separate text file under `.adds/nm`; do not edit `.adds/nm/doc`. See [the config reference](res/doc). The Settings view is available on all three supported firmware versions. The USB connection action is available for custom items but is deliberately absent from ready-made shortcuts because it changes the device's storage connection state.
 
 ## Build and simulator
 
 Source builds require the pinned NickelHook submodule. Clone with `git clone --recurse-submodules https://github.com/open-source-arena/Nickelite.git` or run `git submodule update --init --recursive` after cloning. The submodule pin records the tested code revision.
 
-On Linux, build the Qt 6 SDK and package with Docker:
+On Linux, build the Qt 6 SDK with Docker. The packaging step runs on the host and also requires Go (tested with 1.26.10), Zig (tested with 0.17.1), `llvm-strip`, GNU tar and zip. If Zig uses a nonstandard layout, point `ZIG_LIB_DIR` at its library directory for the musl notice.
 
 ```sh
 docker build -t nickelmenung-qt6-sdk -f toolchain/qt6/Dockerfile toolchain/qt6
@@ -133,9 +156,10 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
   -v "$PWD:/src" -w /src nickelmenung-qt6-sdk \
   sh -c 'make clean && make -j8 all kobo test/qt_compat test/compat'
 ./scripts/package-release.sh
+bash test/optimizer-package.sh dist/1.6.0
 ```
 
-The SDK build downloads Qt source and takes substantial time and disk space. The local `Kobo.tgz` is the production package; `scripts/package-release.sh` assembles versioned ZIPs in `dist/1.5.0` and includes the optional KFMon release assets. The [simulator setup](docs/emulator/real-cloud.md) records firmware download, checksum verification, QEMU, VNC, network access, and optional cloud linking. Firmware, cloud tokens, and account data stay outside Git.
+The SDK build downloads Qt source and takes substantial time and disk space. The top-level `Kobo.tgz` is plugin-only. `scripts/package-release.sh` assembles versioned ZIPs in `dist/1.6.0`, adding the static ARM converter and license notices to each firmware package. It also includes the optional KFMon release assets. The [simulator setup](docs/emulator/real-cloud.md) records firmware download, checksum verification, QEMU, VNC, network access, and optional cloud linking. Firmware, cloud tokens, and account data stay outside Git.
 
 ## Origins and license
 
